@@ -1,0 +1,12 @@
+<p>
+  <strong>Save these recovery codes now. They won't be shown again.</strong>
+  Each one works once, in place of an app code, if you lose your phone.
+</p>
+<ul class="codes">
+  <li *ngFor="let code of codes">{{ code }}</li>
+</ul>
+<div class="d-flex flex-wrap gap-2">
+  <button type="button" class="btn btn-outline-secondary" (click)="copy()"><i class="fas fa-copy me-1"></i> Copy</button>
+  <button type="button" class="btn btn-outline-secondary" (click)="download()"><i class="fas fa-download me-1"></i> Download</button>
+  <button type="button" class="btn btn-primary flex-grow-1" (click)="saved.emit()">I've saved them</button>
+</div>

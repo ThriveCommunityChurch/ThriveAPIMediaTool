@@ -21,12 +21,17 @@ export class AuthInterceptor implements HttpInterceptor {
 
     return next.handle(request).pipe(
       catchError(error => {
-        if (error instanceof HttpErrorResponse && error.status === 401) {
+        if (error instanceof HttpErrorResponse && error.status === 401 && !this.isSessionRequest(request)) {
           return this.handle401Error(request, next);
         }
         return throwError(error);
       })
     );
+  }
+
+  /** A 401 from these is an answer, such as a wrong password or code. A new token can't fix it. */
+  private isSessionRequest(request: HttpRequest<any>): boolean {
+    return ['login', 'refresh', 'logout'].some(name => request.url === `${environment.apiURL}/api/authentication/${name}`);
   }
 
   private isApiRequest(request: HttpRequest<any>): boolean {
