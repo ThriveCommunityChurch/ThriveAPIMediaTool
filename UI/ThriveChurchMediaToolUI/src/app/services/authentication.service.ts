@@ -72,13 +72,30 @@ export class AuthenticationService {
     ).pipe(
       map((response: HttpResponse<LoginResponse>) => {
         if (response.body) {
-          this.setAuthData(response.body);
+          // Without a token there's a two-factor step left
+          if (response.body.Token) {
+            this.setAuthData(response.body);
+          }
           return response.body;
         }
         throw new Error('Invalid username or password. Please try again.');
       }),
       catchError(error => {
         return throwError(error);
+      })
+    );
+  }
+
+  /** Turns on two-factor login. The API ends all earlier sessions, so this one gets new tokens. */
+  enableMfa(secret: string, code: string): Observable<LoginResponse> {
+    return this.http.post<LoginResponse>(
+      `${this.apiUrl}/api/authentication/mfa/enable`,
+      { Secret: secret, Code: code }
+    ).pipe(
+      tap(response => {
+        if (response.Token) {
+          this.setAuthData(response);
+        }
       })
     );
   }
@@ -130,7 +147,7 @@ export class AuthenticationService {
 
   private setAuthData(loginResponse: LoginResponse): void {
     // Validate JWT token format
-    if (!this.isValidTokenFormat(loginResponse.Token)) {
+    if (!loginResponse.Token || !this.isValidTokenFormat(loginResponse.Token)) {
       throw new Error('Invalid username or password. Please try again.');
     }
 

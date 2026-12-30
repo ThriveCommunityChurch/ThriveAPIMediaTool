@@ -1,0 +1,33 @@
+<form [formGroup]="form" (ngSubmit)="submit()">
+  <ol class="steps">
+    <li>
+      Scan this with an authenticator app, such as Google Authenticator or 1Password.
+      <img [src]="setup.QrCode" alt="QR code for your authenticator app" class="qr">
+      <details>
+        <summary>Can't scan it?</summary>
+        Type this key into the app: <code>{{ readableSecret }}</code>
+      </details>
+    </li>
+    <li>
+      <label for="mfa-setup-code">Enter the 6-digit code the app shows.</label>
+      <input
+        type="text"
+        class="form-control code"
+        id="mfa-setup-code"
+        inputmode="numeric"
+        autocomplete="one-time-code"
+        placeholder="123456"
+        formControlName="code"
+        [readonly]="busy"
+        [attr.aria-describedby]="error ? 'mfa-setup-error' : null">
+      <div *ngIf="error" id="mfa-setup-error" class="text-danger mt-1" role="alert"><small>{{ error }}</small></div>
+    </li>
+  </ol>
+  <div class="d-flex gap-2">
+    <button type="submit" class="btn btn-primary flex-grow-1" [disabled]="busy || code.invalid">
+      <span *ngIf="busy" class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
+      Turn on
+    </button>
+    <button type="button" class="btn btn-outline-secondary" (click)="cancelled.emit()" [disabled]="busy">Cancel</button>
+  </div>
+</form>

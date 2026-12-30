@@ -7,7 +7,7 @@
           <p class="text-muted mb-0">Sign in to manage content</p>
         </div>
         <div class="card-body">
-          <form (ngSubmit)="onSubmit()" #loginForm="ngForm">
+          <form *ngIf="step === 'password'" (ngSubmit)="onSubmit()" #loginForm="ngForm">
             <div class="mb-3">
               <label for="username" class="form-label">Username</label>
               <input
@@ -73,6 +73,51 @@
               </button>
             </div>
           </form>
+
+          <form *ngIf="step === 'app-code' || step === 'recovery-code'" [formGroup]="codeForm" (ngSubmit)="submitCode()">
+            <div class="mb-3">
+              <label for="code" class="form-label">
+                {{ step === 'app-code' ? 'Code from your authenticator app' : 'One of your recovery codes' }}
+              </label>
+              <input
+                type="text"
+                class="form-control font-monospace"
+                id="code"
+                [attr.inputmode]="step === 'app-code' ? 'numeric' : 'text'"
+                [attr.autocomplete]="step === 'app-code' ? 'one-time-code' : 'off'"
+                autocapitalize="characters"
+                spellcheck="false"
+                [placeholder]="step === 'app-code' ? '123456' : 'XXXX-XXXX-XXXX-XXXX'"
+                formControlName="code"
+                [readonly]="isLoading"
+                [attr.aria-describedby]="codeError ? 'code-error' : null">
+              <div *ngIf="codeError" id="code-error" class="text-danger mt-1" role="alert"><small>{{ codeError }}</small></div>
+            </div>
+            <div class="d-grid gap-2">
+              <button type="submit" class="btn btn-primary" [disabled]="isLoading || code.invalid">
+                <span *ngIf="isLoading" class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
+                {{ isLoading ? 'Signing in...' : 'Sign In' }}
+              </button>
+            </div>
+            <div class="d-flex justify-content-between mt-2">
+              <button type="button" class="btn btn-link btn-sm p-0" (click)="goTo('password')">Back</button>
+              <button type="button" class="btn btn-link btn-sm p-0" (click)="goTo(step === 'app-code' ? 'recovery-code' : 'app-code')">
+                {{ step === 'app-code' ? 'Use a recovery code' : 'Use an app code' }}
+              </button>
+            </div>
+          </form>
+
+          <ng-container *ngIf="step === 'setup' && setup">
+            <p>Every account now needs two-factor login. Set it up to finish signing in.</p>
+            <app-mfa-setup
+              [setup]="setup"
+              [busy]="isLoading"
+              [error]="codeError"
+              (confirmed)="confirmSetup($event)"
+              (cancelled)="goTo('password')"></app-mfa-setup>
+          </ng-container>
+
+          <app-recovery-codes *ngIf="step === 'save-codes'" [codes]="recoveryCodes" (saved)="finish()"></app-recovery-codes>
         </div>
         
         <div class="card-footer text-center text-muted">

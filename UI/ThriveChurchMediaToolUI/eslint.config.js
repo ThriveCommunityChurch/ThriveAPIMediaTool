@@ -58,6 +58,7 @@ const testGlobals = {
   afterAll: 'readonly',
   expect: 'readonly',
   jasmine: 'readonly',
+  jest: 'readonly',
   spyOn: 'readonly',
   fail: 'readonly',
   pending: 'readonly',

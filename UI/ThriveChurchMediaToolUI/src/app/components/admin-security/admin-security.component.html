@@ -1,0 +1,81 @@
+<div class="security">
+  <h1>Security</h1>
+
+  <p *ngIf="!status && !error" class="secondary">Loading...</p>
+  <div *ngIf="!status && error" role="alert">
+    <p class="text-danger">{{ error }}</p>
+    <button type="button" class="btn btn-outline-secondary" (click)="load()">Try again</button>
+  </div>
+
+  <section *ngIf="status as mfa">
+    <h2>Two-factor login</h2>
+
+    <app-recovery-codes *ngIf="recoveryCodes; else settings" [codes]="recoveryCodes" (saved)="recoveryCodes = null"></app-recovery-codes>
+
+    <ng-template #settings>
+      <app-mfa-setup
+        *ngIf="setup"
+        [setup]="setup"
+        [busy]="busy"
+        [error]="error"
+        (confirmed)="confirmSetup($event)"
+        (cancelled)="cancelSetup()"></app-mfa-setup>
+
+      <ng-container *ngIf="!setup">
+        <ng-container *ngIf="mfa.Enabled; else off">
+          <p>
+            <strong>On</strong> since {{ mfa.EnabledAt | date: 'mediumDate' }}. Signing in needs your password and a code from your app.
+          </p>
+          <p [class.text-danger]="mfa.RecoveryCodesLeft <= 3">
+            {{ mfa.RecoveryCodesLeft }} recovery {{ mfa.RecoveryCodesLeft === 1 ? 'code' : 'codes' }} left.
+          </p>
+          <div class="d-flex flex-wrap gap-2">
+            <button type="button" class="btn btn-outline-secondary" (click)="ask('recovery-codes')" [disabled]="busy">New recovery codes</button>
+            <button *ngIf="!mfa.Required" type="button" class="btn btn-outline-danger" (click)="ask('disable')" [disabled]="busy">Turn off</button>
+          </div>
+        </ng-container>
+
+        <ng-template #off>
+          <p><strong>Off.</strong> Add a code from an authenticator app to your login, so a stolen password isn't enough to get in.</p>
+          <button type="button" class="btn btn-primary" (click)="startSetup()" [disabled]="busy">Set up</button>
+        </ng-template>
+
+        <div class="everyone">
+          <h3>Every account</h3>
+          <p *ngIf="mfa.Required">Two-factor login is <strong>required</strong> for every account.</p>
+          <p *ngIf="!mfa.Required">Two-factor login is <strong>optional</strong>. Each person chooses for their own account.</p>
+          <ng-container *ngIf="mfa.CanSetRequired">
+            <button
+              type="button"
+              class="btn btn-outline-secondary"
+              (click)="ask(mfa.Required ? 'unrequire' : 'require')"
+              [disabled]="busy || !mfa.Enabled">
+              {{ mfa.Required ? 'Make it optional' : 'Require it for every account' }}
+            </button>
+            <p *ngIf="!mfa.Enabled" class="secondary mt-2">Turn it on for your own account first.</p>
+          </ng-container>
+        </div>
+
+        <form *ngIf="action" class="confirm" [formGroup]="form" (ngSubmit)="confirm()">
+          <p>{{ prompts[action].text }}</p>
+          <label for="security-code">App code or recovery code</label>
+          <input
+            type="text"
+            class="form-control"
+            id="security-code"
+            autocomplete="one-time-code"
+            autocapitalize="characters"
+            spellcheck="false"
+            formControlName="code"
+            [readonly]="busy">
+          <div class="d-flex gap-2">
+            <button type="submit" class="btn btn-primary" [disabled]="busy || code.invalid">{{ prompts[action].button }}</button>
+            <button type="button" class="btn btn-outline-secondary" (click)="ask(null)" [disabled]="busy">Cancel</button>
+          </div>
+        </form>
+
+        <p *ngIf="error" class="text-danger mt-2" role="alert">{{ error }}</p>
+      </ng-container>
+    </ng-template>
+  </section>
+</div>

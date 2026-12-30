@@ -1,20 +1,26 @@
 import { Component, OnInit } from '@angular/core';
 import { Router } from '@angular/router';
 import { Observable } from 'rxjs';
+import { take } from 'rxjs/operators';
 import { CommonModule } from '@angular/common';
-import { FormsModule } from '@angular/forms';
+import { FormControl, FormGroup, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
 
 import { AuthenticationService } from '../../services/authentication.service';
 import { ToastService } from '../../services/toast-service.service';
 import { ThemeService } from '../../services/theme.service';
+import { apiMessage } from '../../services/mfa.service';
 import { LoginRequest } from '../../DTO/LoginRequest';
+import { LoginResponse } from '../../DTO/LoginResponse';
+import { MfaSetup } from '../../DTO/Mfa';
+import { MfaSetupComponent } from '../mfa-setup/mfa-setup.component';
+import { RecoveryCodesComponent } from '../recovery-codes/recovery-codes.component';
 
 @Component({
   selector: 'app-login',
   templateUrl: './login.component.html',
   styleUrls: ['./login.component.scss'],
   standalone: true,
-  imports: [CommonModule, FormsModule]
+  imports: [CommonModule, FormsModule, ReactiveFormsModule, MfaSetupComponent, RecoveryCodesComponent]
 })
 export class LoginComponent implements OnInit {
   loginRequest: LoginRequest = {
@@ -24,7 +30,14 @@ export class LoginComponent implements OnInit {
 
   isLoading = false;
   showPassword = false;
-  loginError: string = '';
+  /** What is left after a correct password. */
+  step: 'password' | 'app-code' | 'recovery-code' | 'setup' | 'save-codes' = 'password';
+  setup: MfaSetup | null = null;
+  recoveryCodes: string[] = [];
+  codeError = '';
+  readonly code = new FormControl('', { nonNullable: true, validators: [Validators.required] });
+  readonly codeForm = new FormGroup({ code: this.code });
+
   resolvedTheme$: Observable<string>;
 
   constructor(
@@ -38,7 +51,7 @@ export class LoginComponent implements OnInit {
 
   ngOnInit(): void {
     // If user is already authenticated, redirect to home
-    this.authService.authState$.subscribe(authState => {
+    this.authService.authState$.pipe(take(1)).subscribe(authState => {
       if (authState.isAuthenticated) {
         this.router.navigate(['/']);
       }
@@ -50,11 +63,9 @@ export class LoginComponent implements OnInit {
     this.isLoading = true;
 
     this.authService.login(this.loginRequest).subscribe({
-      next: () => {
+      next: response => {
         this.isLoading = false;
-        // Redirect to the intended page or home
-        const returnUrl = this.getReturnUrl();
-        this.router.navigate([returnUrl]);
+        this.handleResponse(response);
       },
       error: (error) => {
         this.isLoading = false;
@@ -107,11 +118,64 @@ export class LoginComponent implements OnInit {
     });
   }
 
+  submitCode(): void {
+    if (this.code.valid) {
+      this.sendCode({ ...this.loginRequest, Code: this.code.value });
+    }
+  }
+
+  confirmSetup(code: string): void {
+    this.sendCode({ ...this.loginRequest, Code: code, MfaSetupSecret: this.setup?.Secret });
+  }
+
+  goTo(step: 'password' | 'app-code' | 'recovery-code'): void {
+    this.step = step;
+    this.codeError = '';
+    this.code.reset();
+  }
+
+  finish(): void {
+    // Redirect to the intended page or home
+    this.router.navigate([this.getReturnUrl()]);
+  }
+
   togglePasswordVisibility(): void {
     this.showPassword = !this.showPassword;
   }
 
+  private sendCode(request: LoginRequest): void {
+    if (this.isLoading) {
+      return;
+    }
+    this.isLoading = true;
+    this.codeError = '';
 
+    this.authService.login(request).subscribe({
+      next: response => {
+        this.isLoading = false;
+        this.handleResponse(response);
+      },
+      error: (error: unknown) => {
+        this.isLoading = false;
+        this.code.reset();
+        this.codeError = apiMessage(error, 'Login failed. Please try again.');
+      }
+    });
+  }
+
+  private handleResponse(response: LoginResponse): void {
+    if (response.RecoveryCodes?.length) {
+      this.recoveryCodes = response.RecoveryCodes;
+      this.step = 'save-codes';
+    } else if (response.MfaSetup) {
+      this.setup = response.MfaSetup;
+      this.step = 'setup';
+    } else if (response.MfaRequired) {
+      this.goTo('app-code');
+    } else {
+      this.finish();
+    }
+  }
 
   private getReturnUrl(): string {
     // Get the return URL from query parameters or default to home
