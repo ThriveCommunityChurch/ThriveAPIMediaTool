@@ -16,6 +16,7 @@ describe('LoginComponent', () => {
   let isAuthenticated: jest.Mock;
   let router: { navigate: jest.Mock };
   let fixture: ComponentFixture<LoginComponent>;
+  let authState$: BehaviorSubject<{ isAuthenticated: boolean }>;
   let component: LoginComponent;
 
   const text = () => (fixture.nativeElement as HTMLElement).textContent;
@@ -32,12 +33,13 @@ describe('LoginComponent', () => {
 
   beforeEach(() => {
     login = jest.fn();
+    authState$ = new BehaviorSubject<{ isAuthenticated: boolean }>({ isAuthenticated: false });
     isAuthenticated = jest.fn().mockReturnValue(true);
     router = { navigate: jest.fn() };
     TestBed.configureTestingModule({
       imports: [LoginComponent],
       providers: [
-        { provide: AuthenticationService, useValue: { login, isAuthenticated, authState$: new BehaviorSubject({ isAuthenticated: false }) } },
+        { provide: AuthenticationService, useValue: { login, isAuthenticated, authState$ } },
         { provide: Router, useValue: router },
         { provide: ToastService, useValue: { showError: jest.fn() } },
         { provide: ThemeService, useValue: { resolvedTheme$: of('light') } }
@@ -47,6 +49,17 @@ describe('LoginComponent', () => {
     component = fixture.componentInstance;
     component.loginRequest = { Username: 'someone', Password: 'a long password' };
     fixture.detectChanges();
+  });
+
+  it('leaves when another tab signs in, but not while recovery codes are shown', () => {
+    login.mockReturnValueOnce(of({ ...session, RecoveryCodes: ['AAAA-BBBB-CCCC-DDDD'] }));
+    component.onSubmit();
+    authState$.next({ isAuthenticated: true });
+    expect(router.navigate).not.toHaveBeenCalled();
+
+    component.goTo('password');
+    authState$.next({ isAuthenticated: true });
+    expect(router.navigate).toHaveBeenCalledWith(['/']);
   });
 
   it('signs in with only a password when two-factor login is off', () => {

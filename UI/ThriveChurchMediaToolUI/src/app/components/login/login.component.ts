@@ -1,7 +1,8 @@
-import { Component, OnInit } from '@angular/core';
+import { Component, DestroyRef, OnInit, inject } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import { Observable } from 'rxjs';
-import { take } from 'rxjs/operators';
+import { filter, take } from 'rxjs/operators';
 import { CommonModule } from '@angular/common';
 import { FormControl, FormGroup, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
 
@@ -39,6 +40,7 @@ export class LoginComponent implements OnInit {
   readonly codeForm = new FormGroup({ code: this.code });
 
   resolvedTheme$: Observable<string>;
+  private readonly destroyRef = inject(DestroyRef);
 
   constructor(
     private authService: AuthenticationService,
@@ -50,12 +52,12 @@ export class LoginComponent implements OnInit {
   }
 
   ngOnInit(): void {
-    // If user is already authenticated, redirect to home
-    this.authService.authState$.pipe(take(1)).subscribe(authState => {
-      if (authState.isAuthenticated) {
-        this.router.navigate(['/']);
-      }
-    });
+    // Already signed in, or signed in just now in another tab
+    this.authService.authState$.pipe(
+      filter(authState => authState.isAuthenticated && !this.isLoading && this.step !== 'save-codes'),
+      take(1),
+      takeUntilDestroyed(this.destroyRef)
+    ).subscribe(() => this.finish());
   }
 
   onSubmit(): void {

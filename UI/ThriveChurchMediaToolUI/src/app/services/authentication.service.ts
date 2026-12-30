@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
-import { HttpClient, HttpResponse } from '@angular/common/http';
-import { BehaviorSubject, Observable, throwError } from 'rxjs';
+import { HttpClient, HttpErrorResponse, HttpResponse } from '@angular/common/http';
+import { BehaviorSubject, Observable, firstValueFrom, from, throwError } from 'rxjs';
 import { map, catchError, tap } from 'rxjs/operators';
 
 import { environment } from 'src/environments/environment';
@@ -10,59 +10,62 @@ import { RefreshTokenRequest } from '../DTO/RefreshTokenRequest';
 import { User } from '../Domain/User';
 import { AuthenticationState } from '../Domain/AuthenticationState';
 
+/** The saved login. One item, so other tabs never read half of it. */
+type Session = Pick<LoginResponse, 'Token' | 'RefreshToken' | 'ExpiresAt'>;
+
 @Injectable({
   providedIn: 'root'
 })
 export class AuthenticationService {
   private readonly apiUrl: string = environment.apiURL;
-  private readonly TOKEN_KEY = 'thrive_auth_token';
-  private readonly REFRESH_TOKEN_KEY = 'thrive_refresh_token';
-  private readonly USER_KEY = 'thrive_user';
-  private readonly TOKEN_EXPIRES_KEY = 'thrive_token_expires';
+  private readonly SESSION_KEY = 'thrive_session';
+  /** A cookie that ends with the browser, so closing it still signs out. */
+  private readonly OPEN_COOKIE = 'thrive_browser_open=1';
 
-  // Use sessionStorage for more secure token storage (cleared when tab closes)
-  private readonly storage = sessionStorage;
+  // Shared by all tabs, unlike sessionStorage
+  private readonly storage = localStorage;
 
-  private authStateSubject = new BehaviorSubject<AuthenticationState>(this.getInitialAuthState());
+  private authStateSubject = new BehaviorSubject<AuthenticationState>(this.readAuthState());
   public authState$ = this.authStateSubject.asObservable();
 
-  private logouts = 0;
-
   constructor(private http: HttpClient) {
-    // Check token expiration on service initialization
-    this.checkTokenExpiration();
+    // Another tab signed in, signed out or renewed the session
+    window.addEventListener('storage', event => {
+      if (event.key === this.SESSION_KEY || event.key === null) {
+        this.updateAuthState();
+      }
+    });
+
+    this.renewIfExpiring();
   }
 
-  private getInitialAuthState(): AuthenticationState {
-    const token = this.storage.getItem(this.TOKEN_KEY);
-    const refreshToken = this.storage.getItem(this.REFRESH_TOKEN_KEY);
-    const userJson = this.storage.getItem(this.USER_KEY);
-    const expiresAtString = this.storage.getItem(this.TOKEN_EXPIRES_KEY);
-
-    if (token && refreshToken && userJson && expiresAtString) {
-      const user: User = JSON.parse(userJson);
-      const tokenExpiresAt = new Date(expiresAtString);
-      
-      // Check if token is still valid
-      if (tokenExpiresAt > new Date()) {
-        return {
-          isAuthenticated: true,
-          user,
-          token,
-          refreshToken,
-          tokenExpiresAt
-        };
-      }
+  private readSession(): Session | null {
+    if (!document.cookie.includes(this.OPEN_COOKIE)) {
+      this.storage.removeItem(this.SESSION_KEY);
+      return null;
     }
 
-    // Clear invalid/expired data
-    this.clearAuthData();
+    try {
+      const session = JSON.parse(this.storage.getItem(this.SESSION_KEY) ?? 'null') as Session | null;
+      if (!session?.Token || !session.RefreshToken) {
+        return null;
+      }
+      this.decodeJwtToken(session.Token);
+      return session;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Signed in even when the token has expired, because it can still be renewed. */
+  private readAuthState(): AuthenticationState {
+    const session = this.readSession();
     return {
-      isAuthenticated: false,
-      user: null,
-      token: null,
-      refreshToken: null,
-      tokenExpiresAt: null
+      isAuthenticated: !!session,
+      user: session ? this.decodeJwtToken(session.Token as string) : null,
+      token: session?.Token ?? null,
+      refreshToken: session?.RefreshToken ?? null,
+      tokenExpiresAt: session ? new Date(session.ExpiresAt) : null
     };
   }
 
@@ -90,14 +93,14 @@ export class AuthenticationService {
 
   /** Turns on two-factor login. The API ends all earlier sessions, so this one gets new tokens. */
   enableMfa(secret: string, code: string): Observable<LoginResponse> {
-    const logouts = this.logouts;
     return this.http.post<LoginResponse>(
       `${this.apiUrl}/api/authentication/mfa/enable`,
       { Secret: secret, Code: code }
     ).pipe(
       tap(response => {
-        // A logout in the meantime wins
-        if (response.Token && logouts === this.logouts) {
+        // A logout in the meantime wins, in any tab
+        const session = this.readSession();
+        if (response.Token && session && this.userId(session) === this.userId(response)) {
           this.setAuthData(response);
         }
       })
@@ -105,7 +108,6 @@ export class AuthenticationService {
   }
 
   logout(): Observable<any> {
-    this.logouts++;
     return this.http.post(`${this.apiUrl}/api/authentication/logout`, {}).pipe(
       tap(() => {
         this.clearAuthData();
@@ -120,34 +122,55 @@ export class AuthenticationService {
     );
   }
 
-  refreshToken(): Observable<LoginResponse> {
-    const refreshToken = this.storage.getItem(this.REFRESH_TOKEN_KEY);
-    if (!refreshToken) {
-      this.clearAuthData();
-      this.updateAuthState();
-      return throwError('Invalid username or password. Please try again.');
+  /**
+   * Gets a new token. A refresh token works once, so tabs take turns, and a tab uses the token
+   * another one just got instead of asking again.
+   * @param rejected The token that no longer works
+   */
+  refreshToken(rejected: string | null = this.authStateSubject.value.token): Observable<Session> {
+    return from(this.oneTabAtATime(() => this.renew(rejected)));
+  }
+
+  private async renew(rejected: string | null): Promise<Session> {
+    const session = this.readSession();
+    if (!session || session.Token !== rejected) {
+      return this.useSaved();
     }
 
-    const request: RefreshTokenRequest = { RefreshToken: refreshToken };
-    
-    return this.http.post<LoginResponse>(
-      `${this.apiUrl}/api/authentication/refresh`,
-      request,
-      { observe: 'response' }
-    ).pipe(
-      map((response: HttpResponse<LoginResponse>) => {
-        if (response.body) {
-          this.setAuthData(response.body);
-          return response.body;
+    const request: RefreshTokenRequest = { RefreshToken: session.RefreshToken as string };
+    try {
+      const response = await firstValueFrom(this.http.post<LoginResponse>(`${this.apiUrl}/api/authentication/refresh`, request));
+
+      // A login, a logout or two-factor setup in the meantime wins
+      if (this.readSession()?.RefreshToken === session.RefreshToken) {
+        this.setAuthData(response);
+      }
+    } catch (error) {
+      if (this.readSession()?.RefreshToken === session.RefreshToken) {
+        // Only a refusal ends the session, not a lost connection
+        if (error instanceof HttpErrorResponse && (error.status === 401 || error.status === 400)) {
+          this.clearAuthData();
+          this.updateAuthState();
         }
-        throw new Error('Invalid username or password. Please try again.');
-      }),
-      catchError(error => {
-        this.clearAuthData();
-        this.updateAuthState();
-        return throwError(error);
-      })
-    );
+        throw error;
+      }
+    }
+    return this.useSaved();
+  }
+
+  /** Takes over what is saved now, maybe by another tab. */
+  private useSaved(): Session {
+    this.updateAuthState();
+    const session = this.readSession();
+    if (!session) {
+      throw new Error('You are signed out. Please sign in again.');
+    }
+    return session;
+  }
+
+  private oneTabAtATime<T>(work: () => Promise<T>): Promise<T> {
+    // Only missing on plain http, except for localhost
+    return navigator.locks ? navigator.locks.request('thrive_refresh', work) as Promise<T> : Promise.resolve().then(work);
   }
 
   private setAuthData(loginResponse: LoginResponse): void {
@@ -161,29 +184,30 @@ export class AuthenticationService {
       throw new Error('Invalid username or password. Please try again.');
     }
 
-    // Decode JWT to get user information
-    const user = this.decodeJwtToken(loginResponse.Token);
-    const expiresAt = new Date(loginResponse.ExpiresAt);
+    // Throws if the token can't be read
+    this.decodeJwtToken(loginResponse.Token);
 
-    // Store in sessionStorage for better security (cleared when tab closes)
-    this.storage.setItem(this.TOKEN_KEY, loginResponse.Token);
-    this.storage.setItem(this.REFRESH_TOKEN_KEY, loginResponse.RefreshToken);
-    this.storage.setItem(this.USER_KEY, JSON.stringify(user));
-    this.storage.setItem(this.TOKEN_EXPIRES_KEY, expiresAt.toISOString());
+    const session: Session = {
+      Token: loginResponse.Token,
+      RefreshToken: loginResponse.RefreshToken,
+      ExpiresAt: loginResponse.ExpiresAt
+    };
+    document.cookie = `${this.OPEN_COOKIE}; path=/; SameSite=Strict${window.location.protocol === 'https:' ? '; Secure' : ''}`;
+    this.storage.setItem(this.SESSION_KEY, JSON.stringify(session));
 
     this.updateAuthState();
   }
 
   private clearAuthData(): void {
-    this.storage.removeItem(this.TOKEN_KEY);
-    this.storage.removeItem(this.REFRESH_TOKEN_KEY);
-    this.storage.removeItem(this.USER_KEY);
-    this.storage.removeItem(this.TOKEN_EXPIRES_KEY);
+    this.storage.removeItem(this.SESSION_KEY);
   }
 
   private updateAuthState(): void {
-    const newState = this.getInitialAuthState();
-    this.authStateSubject.next(newState);
+    this.authStateSubject.next(this.readAuthState());
+  }
+
+  private userId(session: Pick<LoginResponse, 'Token'>): string {
+    return this.decodeJwtToken(session.Token as string).Id;
   }
 
   private decodeJwtToken(token: string): User {
@@ -216,28 +240,11 @@ export class AuthenticationService {
     return parts.every(part => part.length > 0 && base64Regex.test(part));
   }
 
-  private checkTokenExpiration(): void {
-    const expiresAtString = this.storage.getItem(this.TOKEN_EXPIRES_KEY);
-    if (expiresAtString) {
-      const expiresAt = new Date(expiresAtString);
-      const now = new Date();
-      const timeUntilExpiry = expiresAt.getTime() - now.getTime();
-
-      // If token expires in less than 5 minutes, try to refresh
-      if (timeUntilExpiry < 5 * 60 * 1000 && timeUntilExpiry > 0) {
-        this.refreshToken().subscribe({
-          next: () => {},
-          error: () => {
-            // Silent failure for background refresh
-            this.clearAuthData();
-            this.updateAuthState();
-          }
-        });
-      } else if (timeUntilExpiry <= 0) {
-        // Token has expired
-        this.clearAuthData();
-        this.updateAuthState();
-      }
+  private renewIfExpiring(): void {
+    const expiresAt = this.authStateSubject.value.tokenExpiresAt;
+    if (expiresAt && expiresAt.getTime() - Date.now() < 5 * 60 * 1000) {
+      // If it fails, the next request tries again
+      this.refreshToken().subscribe({ error: () => {} });
     }
   }
 
@@ -262,6 +269,11 @@ export class AuthenticationService {
     }
 
     return token;
+  }
+
+  isTokenExpired(): boolean {
+    const expiresAt = this.authStateSubject.value.tokenExpiresAt;
+    return !!expiresAt && expiresAt.getTime() <= Date.now();
   }
 
   isTokenExpiringSoon(): boolean {

@@ -1,7 +1,7 @@
 import { Injectable } from '@angular/core';
 import { CanActivate, ActivatedRouteSnapshot, RouterStateSnapshot, Router } from '@angular/router';
-import { Observable } from 'rxjs';
-import { map, take } from 'rxjs/operators';
+import { Observable, of } from 'rxjs';
+import { catchError, map, switchMap, take } from 'rxjs/operators';
 
 import { AuthenticationService } from '../services/authentication.service';
 import { ToastService } from '../services/toast-service.service';
@@ -24,6 +24,10 @@ export class AuthGuard implements CanActivate {
     
     return this.authService.authState$.pipe(
       take(1),
+      // Renew an expired session first. If that is refused, the state below says signed out
+      switchMap(authState => authState.isAuthenticated && this.authService.isTokenExpired()
+        ? this.authService.refreshToken().pipe(catchError(() => of(null)), switchMap(() => this.authService.authState$), take(1))
+        : of(authState)),
       map(authState => {
         if (authState.isAuthenticated) {
           // Check if token is expiring soon and warn user
