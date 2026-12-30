@@ -69,6 +69,24 @@ describe('AdminSecurityComponent', () => {
     expect(page().textContent).not.toContain('AAAA-BBBB-CCCC-DDDD');
   });
 
+  it('never shows old settings when the reload after a change fails', () => {
+    show({ Enabled: false });
+    mfa.createSetup.mockReturnValue(of({ Secret: 'ABCDEFGH', QrCode: 'data:image/png;base64,AA==' }));
+    click('Set up');
+
+    enableMfa.mockReturnValue(of({ Token: 'a.b.c', RecoveryCodes: ['AAAA-BBBB-CCCC-DDDD'] }));
+    mfa.getStatus.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 503 })));
+    enter('#mfa-setup-code', '123456');
+    expect(page().textContent).toContain('AAAA-BBBB-CCCC-DDDD');
+
+    click("I've saved them");
+    expect(button('Set up')).toBeUndefined();
+
+    mfa.getStatus.mockReturnValue(of({ Enabled: true, EnabledAt: '2026-01-02T00:00:00Z', RecoveryCodesLeft: 10, Required: false, CanSetRequired: true }));
+    click('Try again');
+    expect(button('Turn off')).toBeDefined();
+  });
+
   it('hides turning it off while it is required', () => {
     show({ Required: true });
     expect(button('Turn off')).toBeUndefined();

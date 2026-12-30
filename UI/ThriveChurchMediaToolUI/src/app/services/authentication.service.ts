@@ -26,6 +26,8 @@ export class AuthenticationService {
   private authStateSubject = new BehaviorSubject<AuthenticationState>(this.getInitialAuthState());
   public authState$ = this.authStateSubject.asObservable();
 
+  private logouts = 0;
+
   constructor(private http: HttpClient) {
     // Check token expiration on service initialization
     this.checkTokenExpiration();
@@ -88,12 +90,14 @@ export class AuthenticationService {
 
   /** Turns on two-factor login. The API ends all earlier sessions, so this one gets new tokens. */
   enableMfa(secret: string, code: string): Observable<LoginResponse> {
+    const logouts = this.logouts;
     return this.http.post<LoginResponse>(
       `${this.apiUrl}/api/authentication/mfa/enable`,
       { Secret: secret, Code: code }
     ).pipe(
       tap(response => {
-        if (response.Token) {
+        // A logout in the meantime wins
+        if (response.Token && logouts === this.logouts) {
           this.setAuthData(response);
         }
       })
@@ -101,6 +105,7 @@ export class AuthenticationService {
   }
 
   logout(): Observable<any> {
+    this.logouts++;
     return this.http.post(`${this.apiUrl}/api/authentication/logout`, {}).pipe(
       tap(() => {
         this.clearAuthData();

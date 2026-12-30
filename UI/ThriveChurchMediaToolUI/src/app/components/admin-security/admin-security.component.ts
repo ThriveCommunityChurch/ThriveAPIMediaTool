@@ -52,6 +52,8 @@ export class AdminSecurityComponent implements OnInit {
   }
 
   load(): void {
+    // Never show old settings after a change, even if this request fails
+    this.status = null;
     this.run(this.mfaService.getStatus(), status => (this.status = status));
   }
 

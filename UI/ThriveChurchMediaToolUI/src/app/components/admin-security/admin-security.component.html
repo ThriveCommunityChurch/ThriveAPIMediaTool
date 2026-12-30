@@ -1,18 +1,18 @@
 <div class="security">
   <h1>Security</h1>
 
-  <p *ngIf="!status && !error" class="secondary">Loading...</p>
-  <div *ngIf="!status && error" role="alert">
-    <p class="text-danger">{{ error }}</p>
-    <button type="button" class="btn btn-outline-secondary" (click)="load()">Try again</button>
-  </div>
+  <app-recovery-codes *ngIf="recoveryCodes; else main" [codes]="recoveryCodes" (saved)="recoveryCodes = null"></app-recovery-codes>
 
-  <section *ngIf="status as mfa">
-    <h2>Two-factor login</h2>
+  <ng-template #main>
+    <p *ngIf="!status && !error" class="secondary">Loading...</p>
+    <div *ngIf="!status && error" role="alert">
+      <p class="text-danger">{{ error }}</p>
+      <button type="button" class="btn btn-outline-secondary" (click)="load()">Try again</button>
+    </div>
 
-    <app-recovery-codes *ngIf="recoveryCodes; else settings" [codes]="recoveryCodes" (saved)="recoveryCodes = null"></app-recovery-codes>
+    <section *ngIf="status as mfa">
+      <h2>Two-factor login</h2>
 
-    <ng-template #settings>
       <app-mfa-setup
         *ngIf="setup"
         [setup]="setup"
@@ -76,6 +76,6 @@
 
         <p *ngIf="error" class="text-danger mt-2" role="alert">{{ error }}</p>
       </ng-container>
-    </ng-template>
-  </section>
+    </section>
+  </ng-template>
 </div>

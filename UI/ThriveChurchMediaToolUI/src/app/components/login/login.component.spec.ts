@@ -1,7 +1,7 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { BehaviorSubject, of, throwError } from 'rxjs';
+import { BehaviorSubject, Subject, of, throwError } from 'rxjs';
 
 import { AuthenticationService } from '../../services/authentication.service';
 import { ThemeService } from '../../services/theme.service';
@@ -13,6 +13,7 @@ describe('LoginComponent', () => {
   const refused = (status: number, message: string) => throwError(() => new HttpErrorResponse({ status, error: { message } }));
 
   let login: jest.Mock;
+  let isAuthenticated: jest.Mock;
   let router: { navigate: jest.Mock };
   let fixture: ComponentFixture<LoginComponent>;
   let component: LoginComponent;
@@ -31,11 +32,12 @@ describe('LoginComponent', () => {
 
   beforeEach(() => {
     login = jest.fn();
+    isAuthenticated = jest.fn().mockReturnValue(true);
     router = { navigate: jest.fn() };
     TestBed.configureTestingModule({
       imports: [LoginComponent],
       providers: [
-        { provide: AuthenticationService, useValue: { login, authState$: new BehaviorSubject({ isAuthenticated: false }) } },
+        { provide: AuthenticationService, useValue: { login, isAuthenticated, authState$: new BehaviorSubject({ isAuthenticated: false }) } },
         { provide: Router, useValue: router },
         { provide: ToastService, useValue: { showError: jest.fn() } },
         { provide: ThemeService, useValue: { resolvedTheme$: of('light') } }
@@ -83,7 +85,30 @@ describe('LoginComponent', () => {
     expect(text()).toContain('AAAA-BBBB-CCCC-DDDD');
     expect(router.navigate).not.toHaveBeenCalled();
 
-    component.finish();
+    component.codesSaved();
     expect(router.navigate).toHaveBeenCalledWith(['/']);
+  });
+
+  it('goes back to the password when setup worked but no session was started', () => {
+    login.mockReturnValueOnce(of({ Token: null, RefreshToken: null, RecoveryCodes: ['AAAA-BBBB-CCCC-DDDD'] }));
+    isAuthenticated.mockReturnValue(false);
+    component.onSubmit();
+    fixture.detectChanges();
+    expect(text()).toContain('AAAA-BBBB-CCCC-DDDD');
+
+    component.codesSaved();
+    expect(component.step).toBe('password');
+    expect(router.navigate).not.toHaveBeenCalled();
+  });
+
+  it('keeps the step while a code is being checked', () => {
+    login.mockReturnValueOnce(of({ Token: null, RefreshToken: null, MfaRequired: true }));
+    component.onSubmit();
+    fixture.detectChanges();
+
+    login.mockReturnValueOnce(new Subject());
+    enter('#code', '123456');
+    const links = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>('button.btn-link'));
+    expect(links.map(link => link.disabled)).toEqual([true, true]);
   });
 });

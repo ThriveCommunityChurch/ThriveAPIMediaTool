@@ -139,6 +139,17 @@ export class LoginComponent implements OnInit {
     this.router.navigate([this.getReturnUrl()]);
   }
 
+  codesSaved(): void {
+    if (this.authService.isAuthenticated()) {
+      this.finish();
+      return;
+    }
+    // Two-factor login was turned on, but the API couldn't start a session
+    this.recoveryCodes = [];
+    this.goTo('password');
+    this.toastService.showError('Two-factor login is on. Please sign in again.');
+  }
+
   togglePasswordVisibility(): void {
     this.showPassword = !this.showPassword;
   }
