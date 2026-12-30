@@ -56,7 +56,6 @@ export class AuthInterceptor implements HttpInterceptor {
       '/api/authentication/refresh',
       '/api/sermons/paged',
       '/api/sermons/series/',
-      '/api/sermons/live',
       '/api/sermons/stats',
       '/api/sermons/search',
       '/api/passages'
@@ -84,7 +83,6 @@ export class AuthInterceptor implements HttpInterceptor {
       return !publicEndpoints.some(endpoint =>
         request.url.includes(endpoint) &&
         (endpoint === '/api/sermons/paged' ||
-         endpoint === '/api/sermons/live' ||
          endpoint === '/api/sermons/stats' ||
          endpoint === '/api/passages' ||
          (endpoint === '/api/sermons/series/' && this.isGetSeriesRequest(request.url)))
