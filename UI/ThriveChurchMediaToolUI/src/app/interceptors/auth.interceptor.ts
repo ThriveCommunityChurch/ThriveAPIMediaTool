@@ -1,16 +1,13 @@
 import { Injectable } from '@angular/core';
 import { HttpInterceptor, HttpRequest, HttpHandler, HttpEvent, HttpErrorResponse } from '@angular/common/http';
-import { Observable, throwError, BehaviorSubject } from 'rxjs';
-import { catchError, filter, take, switchMap } from 'rxjs/operators';
+import { Observable, throwError } from 'rxjs';
+import { catchError, switchMap } from 'rxjs/operators';
 
 import { AuthenticationService } from '../services/authentication.service';
 import { environment } from 'src/environments/environment';
 
 @Injectable()
 export class AuthInterceptor implements HttpInterceptor {
-  private isRefreshing = false;
-  private refreshTokenSubject: BehaviorSubject<any> = new BehaviorSubject<any>(null);
-
   constructor(private authService: AuthenticationService) {}
 
   intercept(request: HttpRequest<any>, next: HttpHandler): Observable<HttpEvent<any>> {
@@ -22,7 +19,7 @@ export class AuthInterceptor implements HttpInterceptor {
     return next.handle(request).pipe(
       catchError(error => {
         if (error instanceof HttpErrorResponse && error.status === 401 && !this.isSessionRequest(request)) {
-          return this.handle401Error(request, next);
+          return this.handle401Error(request, next, error);
         }
         return throwError(error);
       })
@@ -144,35 +141,13 @@ export class AuthInterceptor implements HttpInterceptor {
     }
   }
 
-  private handle401Error(request: HttpRequest<any>, next: HttpHandler): Observable<HttpEvent<any>> {
-    if (!this.isRefreshing) {
-      this.isRefreshing = true;
-      this.refreshTokenSubject.next(null);
+  private handle401Error(request: HttpRequest<any>, next: HttpHandler, error: HttpErrorResponse): Observable<HttpEvent<any>> {
+    const rejected = request.headers.get('Authorization')?.replace('Bearer ', '') ?? null;
 
-      return this.authService.refreshToken().pipe(
-        switchMap((tokenResponse: any) => {
-          this.isRefreshing = false;
-          this.refreshTokenSubject.next(tokenResponse.Token);
-          
-          // Retry the original request with new token
-          return next.handle(this.addAuthHeader(request));
-        }),
-        catchError((error) => {
-          this.isRefreshing = false;
-                    
-          // Clear auth data and redirect
-          this.authService.logout().subscribe();
-          
-          return throwError(error);
-        })
-      );
-    } else {
-      // If we're already refreshing, wait for the new token
-      return this.refreshTokenSubject.pipe(
-        filter(token => token != null),
-        take(1),
-        switchMap(() => next.handle(this.addAuthHeader(request)))
-      );
-    }
+    // The service signs out if the session can't be renewed
+    return this.authService.refreshToken(rejected).pipe(
+      catchError(() => throwError(() => error)),
+      switchMap(() => next.handle(this.addAuthHeader(request)))
+    );
   }
 }
