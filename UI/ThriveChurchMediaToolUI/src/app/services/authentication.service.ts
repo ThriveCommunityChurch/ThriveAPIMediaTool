@@ -26,6 +26,8 @@ export class AuthenticationService {
   private authStateSubject = new BehaviorSubject<AuthenticationState>(this.getInitialAuthState());
   public authState$ = this.authStateSubject.asObservable();
 
+  private logouts = 0;
+
   constructor(private http: HttpClient) {
     // Check token expiration on service initialization
     this.checkTokenExpiration();
@@ -72,7 +74,10 @@ export class AuthenticationService {
     ).pipe(
       map((response: HttpResponse<LoginResponse>) => {
         if (response.body) {
-          this.setAuthData(response.body);
+          // Without a token there's a two-factor step left
+          if (response.body.Token) {
+            this.setAuthData(response.body);
+          }
           return response.body;
         }
         throw new Error('Invalid username or password. Please try again.');
@@ -83,7 +88,24 @@ export class AuthenticationService {
     );
   }
 
+  /** Turns on two-factor login. The API ends all earlier sessions, so this one gets new tokens. */
+  enableMfa(secret: string, code: string): Observable<LoginResponse> {
+    const logouts = this.logouts;
+    return this.http.post<LoginResponse>(
+      `${this.apiUrl}/api/authentication/mfa/enable`,
+      { Secret: secret, Code: code }
+    ).pipe(
+      tap(response => {
+        // A logout in the meantime wins
+        if (response.Token && logouts === this.logouts) {
+          this.setAuthData(response);
+        }
+      })
+    );
+  }
+
   logout(): Observable<any> {
+    this.logouts++;
     return this.http.post(`${this.apiUrl}/api/authentication/logout`, {}).pipe(
       tap(() => {
         this.clearAuthData();
@@ -130,7 +152,7 @@ export class AuthenticationService {
 
   private setAuthData(loginResponse: LoginResponse): void {
     // Validate JWT token format
-    if (!this.isValidTokenFormat(loginResponse.Token)) {
+    if (!loginResponse.Token || !this.isValidTokenFormat(loginResponse.Token)) {
       throw new Error('Invalid username or password. Please try again.');
     }
 
