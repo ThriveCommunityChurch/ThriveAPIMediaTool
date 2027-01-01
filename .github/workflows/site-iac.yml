@@ -54,7 +54,8 @@ jobs:
         run: |
           aws cloudformation create-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET" \
             --template-body file://infra/admin-site.yaml --capabilities CAPABILITY_NAMED_IAM \
-            --parameters ParameterKey=TestPassword,UsePreviousValue=true >/dev/null
+            --parameters ParameterKey=SiteUser,UsePreviousValue=true \
+            ParameterKey=SitePassword,UsePreviousValue=true >/dev/null
 
           for _ in $(seq 60); do
             read -r status reason < <(aws cloudformation describe-change-set --stack-name "$STACK" \

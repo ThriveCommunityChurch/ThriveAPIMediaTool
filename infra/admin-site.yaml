@@ -6,14 +6,15 @@ Description: admin.thrive-fl.org as static files. CI uploads the finished build 
 # rules. GitHub creates a missing environment without any.
 
 Parameters:
-  TestPassword:
+  # The admin site always asks for this login. There is no default, so it cannot be left open.
+  SiteUser:
     Type: String
     NoEcho: true
-    Default: ""
-    Description: Password (user "thrive") while the app is being tested. Empty opens the site to everyone.
-
-Conditions:
-  Locked: !Not [!Equals [!Ref TestPassword, ""]]
+    MinLength: 1
+  SitePassword:
+    Type: String
+    NoEcho: true
+    MinLength: 7
 
 Resources:
   Site:
@@ -21,10 +22,10 @@ Resources:
     Properties:
       Name: ThriveAdmin-Static
       Platform: WEB
-      BasicAuthConfig: !If
-        - Locked
-        - { EnableBasicAuth: true, Username: thrive, Password: !Ref TestPassword }
-        - { EnableBasicAuth: false }
+      BasicAuthConfig:
+        EnableBasicAuth: true
+        Username: !Ref SiteUser
+        Password: !Ref SitePassword
       CustomRules:
         - { Source: /<*>, Target: /index.html, Status: 404-200 }
       CustomHeaders: |
