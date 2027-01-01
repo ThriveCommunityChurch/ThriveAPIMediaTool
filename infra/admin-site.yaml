@@ -116,7 +116,7 @@ Resources:
                   - amplify:CreateDeployment
                   - amplify:StartDeployment
                   - amplify:GetJob
-                Resource: !Sub "${Site.Arn}/branches/master/*"
+                Resource: [!Sub "${Site.Arn}/branches/master", !Sub "${Site.Arn}/branches/master/*"]
 
 Outputs:
   AppId: { Value: !GetAtt Site.AppId }
