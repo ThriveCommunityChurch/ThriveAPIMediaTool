@@ -1,0 +1,126 @@
+# Previews and applies infra/admin-site.yaml. This repo is public, so:
+# - It only starts by hand. Pull requests never start it and never reach AWS.
+# - Both jobs wait for approval in the "infra" environment, and AWS accepts only that environment.
+# - Logs are public. Print resource names here, never parameter values or ARNs.
+name: Site IaC
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Apply after the preview (asks for a second approval)
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: site-iac
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-2
+  STACK: thrive-admin-site
+  TEMPLATE: infra/admin-site.yaml
+  SAM_CLI_TELEMETRY: "0"
+
+jobs:
+  preview:
+    name: Preview
+    if: >-
+      github.ref == 'refs/heads/dev' &&
+      github.actor == 'ksigWyatt' &&
+      github.triggering_actor == 'ksigWyatt'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: infra
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      change-set: ${{ steps.preview.outputs.change-set }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: aws-actions/setup-sam@da88d1b082e22d079debc2b7a9a175a575bbb9c0 # v3
+        with:
+          use-installer: true
+          version: 1.169.0
+
+      - name: Check the template
+        run: sam validate --lint --region "$AWS_REGION" --template-file "$TEMPLATE"
+
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_INFRA_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      # SAM keeps the current value of every parameter not named here, the site login included.
+      - name: Show what would change
+        id: preview
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/preview.log"
+          sam build --template-file "$TEMPLATE"
+          if ! sam deploy --stack-name "$STACK" --region "$AWS_REGION" --capabilities CAPABILITY_NAMED_IAM \
+            --no-execute-changeset --no-fail-on-empty-changeset >"$log" 2>&1; then
+            tail -n 20 "$log"
+            echo "::error::The preview failed."
+            exit 1
+          fi
+
+          # The name only: GitHub drops an output that contains the masked account number.
+          name=$(grep -oP 'arn:aws:cloudformation:\S+:changeSet/\K[^/\s]+' "$log" | head -n 1 || true)
+          if [ -z "$name" ]; then
+            grep -q 'No changes to deploy' "$log" || { echo "::error::No preview was made."; exit 1; }
+            echo "No changes." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          {
+            echo "| Action | Resource | Type | Replaced |"
+            echo "|---|---|---|---|"
+            aws cloudformation describe-change-set --stack-name "$STACK" --change-set-name "$name" --output json \
+              | jq -r '.Changes[].ResourceChange | "| \(.Action) | \(.LogicalResourceId) | \(.ResourceType) | \(.Replacement // "-") |"'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "change-set=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Drop the preview
+        if: ${{ !inputs.apply && steps.preview.outputs.change-set != '' }}
+        env:
+          CHANGE_SET: ${{ steps.preview.outputs.change-set }}
+        run: aws cloudformation delete-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET"
+
+  # Applies exactly the change set shown above. SAM can't run an existing one, so this calls AWS
+  # directly. AWS refuses it if the stack has changed since the preview.
+  apply:
+    name: Apply
+    needs: preview
+    if: >-
+      inputs.apply &&
+      needs.preview.outputs.change-set != '' &&
+      github.ref == 'refs/heads/dev' &&
+      github.actor == 'ksigWyatt' &&
+      github.triggering_actor == 'ksigWyatt'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: infra
+    permissions:
+      id-token: write
+    steps:
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_INFRA_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Apply
+        env:
+          CHANGE_SET: ${{ needs.preview.outputs.change-set }}
+        run: |
+          aws cloudformation execute-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET"
+          aws cloudformation wait stack-update-complete --stack-name "$STACK"
+          echo "Applied." | tee -a "$GITHUB_STEP_SUMMARY"

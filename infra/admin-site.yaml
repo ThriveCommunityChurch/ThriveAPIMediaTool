@@ -1,0 +1,125 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: admin.thrive-fl.org as static files. CI uploads the finished build to this Amplify app.
+
+# First time and after any change to a role: an AWS administrator applies this file by hand.
+# The GitHub environments "infra" and "production" must already exist with their protection
+# rules. GitHub creates a missing environment without any.
+
+Parameters:
+  # The admin site always asks for this login. There is no default, so it cannot be left open.
+  SiteUser:
+    Type: String
+    NoEcho: true
+    MinLength: 1
+  SitePassword:
+    Type: String
+    NoEcho: true
+    MinLength: 7
+
+Resources:
+  Site:
+    Type: AWS::Amplify::App
+    Properties:
+      Name: ThriveAdmin-Static
+      Platform: WEB
+      BasicAuthConfig:
+        EnableBasicAuth: true
+        Username: !Ref SiteUser
+        Password: !Ref SitePassword
+      CustomRules:
+        - { Source: /<*>, Target: /index.html, Status: 404-200 }
+      CustomHeaders: |
+        customHeaders:
+          - pattern: '**'
+            headers:
+              - { key: X-Content-Type-Options, value: nosniff }
+              - { key: X-Frame-Options, value: DENY }
+              - { key: Referrer-Policy, value: strict-origin-when-cross-origin }
+
+  MasterBranch:
+    Type: AWS::Amplify::Branch
+    Properties:
+      AppId: !GetAtt Site.AppId
+      BranchName: master
+      Stage: PRODUCTION
+      EnableAutoBuild: false
+      EnablePullRequestPreview: false
+
+  # Both roles trust a GitHub environment, not a branch, so AWS refuses any run that has not
+  # passed that environment's approval and branch rules, whatever the workflow file says.
+
+  # Previews and applies changes to this stack. It has no IAM rights, so it cannot widen its own.
+  InfraRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: thrive-admin-site-infra
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: repo:ThriveCommunityChurch/ThriveAPIMediaTool:environment:infra
+      Policies:
+        - PolicyName: stack
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:GetTemplateSummary
+                Resource: !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AWS::StackName}/*
+              - Effect: Allow
+                Action:
+                  - amplify:GetApp
+                  - amplify:UpdateApp
+                  - amplify:GetBranch
+                  - amplify:UpdateBranch
+                  - amplify:ListTagsForResource
+                  - amplify:TagResource
+                  - amplify:UntagResource
+                Resource: [!GetAtt Site.Arn, !Sub "${Site.Arn}/*"]
+
+  # Uploads a finished build to this app's master branch and nothing else.
+  UploadRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: thrive-admin-site-upload
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: repo:ThriveCommunityChurch/ThriveAPIMediaTool:environment:production
+      Policies:
+        - PolicyName: upload
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - amplify:CreateDeployment
+                  - amplify:StartDeployment
+                  - amplify:GetJob
+                Resource: [!Sub "${Site.Arn}/branches/master", !Sub "${Site.Arn}/branches/master/*"]
+
+Outputs:
+  AppId: { Value: !GetAtt Site.AppId }
+  TestAddress: { Value: !Sub "https://master.${Site.DefaultDomain}" }
+  InfraRoleArn: { Value: !GetAtt InfraRole.Arn }
+  UploadRoleArn: { Value: !GetAtt UploadRole.Arn }
