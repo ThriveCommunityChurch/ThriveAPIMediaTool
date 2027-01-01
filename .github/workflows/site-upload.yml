@@ -1,0 +1,74 @@
+# Builds the admin site and uploads it to the Amplify app in infra/admin-site.yaml.
+# This repo is public, so:
+# - It runs only for commits on master. Pull requests never start it.
+# - The build job has no AWS access. The upload job has it, but runs no package code.
+# - The upload waits for approval in the "production" environment, and AWS accepts only that environment.
+# It stays off until the repo variable ADMIN_APP_ID is set.
+name: Site upload
+
+on:
+  push:
+    branches: [master]
+
+permissions: {}
+
+concurrency:
+  group: site-upload
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build
+    if: vars.ADMIN_APP_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 10.34.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "24"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build --configuration=production
+        working-directory: UI/ThriveChurchMediaToolUI
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: site
+          path: UI/ThriveChurchMediaToolUI/dist/browser
+          if-no-files-found: error
+          retention-days: 7
+
+  upload:
+    name: Upload
+    needs: build
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: site
+          path: site
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_UPLOAD_ROLE_ARN }}
+          aws-region: us-east-2
+          mask-aws-account-id: true
+      - name: Upload and wait until live
+        env:
+          APP_ID: ${{ vars.ADMIN_APP_ID }}
+        run: bash scripts/upload-site.sh "$APP_ID" master site
