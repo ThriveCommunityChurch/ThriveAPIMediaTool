@@ -6,7 +6,11 @@ on:
 jobs:
   dependabot-triage:
     runs-on: ubuntu-latest
-    if: github.actor == 'dependabot[bot]'
+    # Only Dependabot's own PRs from this repo: the steps below hold a token that can push and merge
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
 
     permissions:
       pull-requests: write
@@ -15,7 +19,7 @@ jobs:
     steps:
       - name: Fetch Dependabot metadata
         id: dependabot-metadata
-        uses: dependabot/fetch-metadata@v3
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           alert-lookup: true
@@ -23,7 +27,7 @@ jobs:
 
       - name: Mint org app token
         id: app-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
           private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
@@ -120,7 +124,7 @@ jobs:
 
       - name: Auto-merge compatible security PRs
         if: steps.check-severity.outputs.is_security_update == 'true' && steps.check-severity.outputs.is_compatible == 'true'
-        uses: fastify/github-action-merge-dependabot@v3
+        uses: fastify/github-action-merge-dependabot@73ec4cbb5e56df5591eae286972d5b2201ffe90f # v3.15.0
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           target: minor                         # allow minor version security updates
