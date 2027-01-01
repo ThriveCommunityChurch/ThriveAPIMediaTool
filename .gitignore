@@ -37,3 +37,6 @@ UI/ThriveChurchMediaToolUI/.vscode/
 UI/thrive-media-tool/.next/
 
 .next/
+
+# SAM build folder
+.aws-sam/

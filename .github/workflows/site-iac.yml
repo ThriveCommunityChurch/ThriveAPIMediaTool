@@ -21,7 +21,8 @@ concurrency:
 env:
   AWS_REGION: us-east-2
   STACK: thrive-admin-site
-  CHANGE_SET: run-${{ github.run_id }}-${{ github.run_attempt }}
+  TEMPLATE: infra/admin-site.yaml
+  SAM_CLI_TELEMETRY: "0"
 
 jobs:
   preview:
@@ -37,11 +38,19 @@ jobs:
       contents: read
       id-token: write
     outputs:
-      change-set: ${{ steps.preview.outputs.change-set }}
+      changes: ${{ steps.preview.outputs.changes }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+
+      - uses: aws-actions/setup-sam@da88d1b082e22d079debc2b7a9a175a575bbb9c0 # v3
+        with:
+          use-installer: true
+          version: 1.169.0
+
+      - name: Check the template
+        run: sam validate --lint --region "$AWS_REGION" --template-file "$TEMPLATE"
 
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
@@ -49,52 +58,45 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           mask-aws-account-id: true
 
+      # SAM keeps the current value of every parameter not named here, the site login included.
       - name: Show what would change
         id: preview
         run: |
-          aws cloudformation create-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET" \
-            --template-body file://infra/admin-site.yaml --capabilities CAPABILITY_NAMED_IAM \
-            --parameters ParameterKey=SiteUser,UsePreviousValue=true \
-            ParameterKey=SitePassword,UsePreviousValue=true >/dev/null
+          set -o pipefail
+          log="$RUNNER_TEMP/preview.log"
+          sam build --template-file "$TEMPLATE"
+          if ! sam deploy --stack-name "$STACK" --region "$AWS_REGION" --capabilities CAPABILITY_NAMED_IAM \
+            --no-execute-changeset --no-fail-on-empty-changeset >"$log" 2>&1; then
+            tail -n 20 "$log"
+            echo "::error::The preview failed."
+            exit 1
+          fi
 
-          for _ in $(seq 60); do
-            read -r status reason < <(aws cloudformation describe-change-set --stack-name "$STACK" \
-              --change-set-name "$CHANGE_SET" --query '[Status,StatusReason]' --output text)
-            case "$status" in
-              CREATE_COMPLETE) break ;;
-              FAILED)
-                aws cloudformation delete-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET"
-                if [[ "$reason" == *"didn't contain changes"* || "$reason" == *"No updates are to be performed"* ]]; then
-                  echo "No changes." | tee -a "$GITHUB_STEP_SUMMARY"
-                  exit 0
-                fi
-                echo "::error::The preview failed: $reason"
-                exit 1
-                ;;
-            esac
-            sleep 2
-          done
-          [ "$status" = CREATE_COMPLETE ] || { echo "::error::The preview timed out."; exit 1; }
+          arn=$(grep -oE 'arn:aws:cloudformation:[^ ]+:changeSet/[^ ]+' "$log" | head -n 1 || true)
+          if [ -z "$arn" ]; then
+            grep -q 'No changes to deploy' "$log" || { echo "::error::No preview was made."; exit 1; }
+            echo "No changes." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
 
           {
             echo "| Action | Resource | Type | Replaced |"
             echo "|---|---|---|---|"
-            aws cloudformation describe-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET" --output json \
+            aws cloudformation describe-change-set --change-set-name "$arn" --output json \
               | jq -r '.Changes[].ResourceChange | "| \(.Action) | \(.LogicalResourceId) | \(.ResourceType) | \(.Replacement // "-") |"'
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "change-set=$CHANGE_SET" >> "$GITHUB_OUTPUT"
+          aws cloudformation delete-change-set --change-set-name "$arn"
+          echo "changes=true" >> "$GITHUB_OUTPUT"
 
-      - name: Drop the preview
-        if: ${{ !inputs.apply && steps.preview.outputs.change-set != '' }}
-        run: aws cloudformation delete-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET"
-
-  # Applies exactly the change set shown above
+  # Applies the commit previewed above. Start a new run instead of re-running an old one,
+  # which would put an older template back.
   apply:
     name: Apply
     needs: preview
     if: >-
       inputs.apply &&
-      needs.preview.outputs.change-set != '' &&
+      needs.preview.outputs.changes == 'true' &&
+      github.run_attempt == 1 &&
       github.ref == 'refs/heads/dev' &&
       github.actor == 'ksigWyatt' &&
       github.triggering_actor == 'ksigWyatt'
@@ -102,17 +104,33 @@ jobs:
     timeout-minutes: 15
     environment: infra
     permissions:
+      contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: aws-actions/setup-sam@da88d1b082e22d079debc2b7a9a175a575bbb9c0 # v3
+        with:
+          use-installer: true
+          version: 1.169.0
+
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_INFRA_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           mask-aws-account-id: true
 
+      # SAM prints the stack's outputs, so its log is shown only when something fails.
       - name: Apply
-        env:
-          APPROVED: ${{ needs.preview.outputs.change-set }}
         run: |
-          aws cloudformation execute-change-set --stack-name "$STACK" --change-set-name "$APPROVED"
-          aws cloudformation wait stack-update-complete --stack-name "$STACK"
+          log="$RUNNER_TEMP/apply.log"
+          sam build --template-file "$TEMPLATE"
+          if ! sam deploy --stack-name "$STACK" --region "$AWS_REGION" --capabilities CAPABILITY_NAMED_IAM \
+            --no-confirm-changeset --no-fail-on-empty-changeset >"$log" 2>&1; then
+            tail -n 40 "$log"
+            echo "::error::Applying failed."
+            exit 1
+          fi
+          echo "Applied." | tee -a "$GITHUB_STEP_SUMMARY"

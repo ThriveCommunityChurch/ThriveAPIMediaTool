@@ -76,6 +76,8 @@ Resources:
                   - cloudformation:ExecuteChangeSet
                   - cloudformation:DeleteChangeSet
                   - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:GetTemplateSummary
                 Resource: !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AWS::StackName}/*
               - Effect: Allow
                 Action:
@@ -84,6 +86,8 @@ Resources:
                   - amplify:GetBranch
                   - amplify:UpdateBranch
                   - amplify:ListTagsForResource
+                  - amplify:TagResource
+                  - amplify:UntagResource
                 Resource: [!GetAtt Site.Arn, !Sub "${Site.Arn}/*"]
 
   # Uploads a finished build to this app's master branch and nothing else.
